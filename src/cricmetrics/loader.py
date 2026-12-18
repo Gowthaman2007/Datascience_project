@@ -42,7 +42,7 @@ def load_cricsheet_matches(path: str | Path, male_only: bool = True) -> tuple[pd
                 payload = json.load(handle)
             info = payload.get("info", {})
             classification = classify_match(info)
-            if male_only and classification["gender"] not in {"male", "unknown"}:
+            if male_only and classification["gender"] != "male":
                 continue
             dates = info.get("dates") or [None]
             teams = info.get("teams") or []
