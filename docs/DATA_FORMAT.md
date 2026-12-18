@@ -1,7 +1,26 @@
-# Data format
+# Cricsheet data classification
 
-Download IPL JSON from https://cricsheet.org/downloads/ and extract match JSON files into `data/raw/`. The loader searches nested directories. It expects Cricsheet JSON with `info`, `innings`, `overs`, and `deliveries`.
+CricMetrics keeps these concepts separate:
 
-Run `python scripts/build_dataset.py` to generate matches, deliveries, batting innings, batting, bowling, player-season and phase CSVs in `data/processed/`.
+- `gender`: male/female/unknown as supplied by the source.
+- `match_type`: source match type (for example Test, ODI or T20).
+- `format`: normalized analysis format (Test, ODI, T20I, IPL, T20 League, Domestic One-Day, First-class, etc.).
+- `competition`: event or tournament name (for example Indian Premier League).
+- `team_type`: source classification such as international or domestic.
+- `competition_level`: derived high-level grouping.
 
-Scoring notes: batter balls exclude wides; bowler legal balls exclude wides and no-balls; bowler conceded runs exclude byes, leg-byes and penalty extras; bowler wickets exclude run outs, retired hurt, obstructing the field and retired out. Phases use zero-based over indices: 0–5 powerplay, 6–14 middle, 15+ death.
+## Men's-only rule
+
+The ingestion pipeline excludes matches explicitly marked `female`. Matches whose gender is missing or unknown are retained but remain labelled `unknown`; they must be reviewed before being treated as confirmed men's data.
+
+## Format classification
+
+- Test match type -> Test.
+- ODI + international team type -> ODI.
+- ODI + non-international team type -> Domestic One-Day.
+- T20/IT20 + IPL competition -> IPL.
+- T20/IT20 + international team type -> T20I.
+- Other domestic T20 -> T20 League.
+- Other source match types retain a descriptive fallback label.
+
+Always verify source metadata for unusual or older competitions. Classification is a transparent rule-based starting point, not a substitute for manual data-quality review.
