@@ -10,11 +10,19 @@ def _safe_div(a: pd.Series, b: pd.Series) -> pd.Series:
 
 def _explode_dismissals(deliveries: pd.DataFrame) -> pd.DataFrame:
     rows = deliveries.loc[deliveries["dismissed_players"].fillna("").ne(""),
-                          ["match_id", "season", "innings", "dismissed_players"]].copy()
+                          ["match_id", "season", "innings", "dismissed_players", "wicket_kinds"]].copy()
     if rows.empty:
         return pd.DataFrame(columns=["match_id", "season", "innings", "batter", "dismissals"])
-    rows["batter"] = rows.pop("dismissed_players").str.split("|")
-    rows = rows.explode("batter")
+    def valid_batters(row):
+        names = str(row["dismissed_players"]).split("|")
+        kinds = str(row["wicket_kinds"] or "").split("|")
+        return [name for idx, name in enumerate(names)
+                if name and (idx >= len(kinds) or kinds[idx].strip().lower() != "retired hurt")]
+    rows["batter"] = rows.apply(valid_batters, axis=1)
+    rows = rows.explode("batter").dropna(subset=["batter"])
+    rows = rows.loc[rows["batter"].ne("")]
+    if rows.empty:
+        return pd.DataFrame(columns=["match_id", "season", "innings", "batter", "dismissals"])
     return rows.groupby(["match_id", "season", "innings", "batter"]).size().rename("dismissals").reset_index()
 
 def _batting_summary(frame: pd.DataFrame, group: list[str]) -> pd.DataFrame:
@@ -22,8 +30,7 @@ def _batting_summary(frame: pd.DataFrame, group: list[str]) -> pd.DataFrame:
         matches=("match_id", "nunique"), innings=("match_id", "size"),
         runs=("runs", "sum"), balls=("balls", "sum"), fours=("fours", "sum"),
         sixes=("sixes", "sum"), dismissals=("dismissals", "sum"),
-        not_outs=("not_out", "sum"), innings_runs_std=("runs", "std"),
-        dots=("dots", "sum"),
+        not_outs=("not_out", "sum"), innings_runs_std=("runs", "std"), dots=("dots", "sum"),
     )
     out["average"] = _safe_div(out["runs"], out["dismissals"])
     out["strike_rate"] = _safe_div(out["runs"] * 100, out["balls"])
@@ -51,14 +58,14 @@ def build_player_tables(deliveries: pd.DataFrame) -> dict[str, pd.DataFrame]:
     d = deliveries.copy()
     d["season"] = d["season"].astype(str)
     d["is_legal_ball"] = d["is_legal_ball"].astype(bool)
-    # Balls faced exclude wides only. A no-ball is counted as a batter ball.
     d["batter_ball"] = d["wide"].eq(0).astype(int)
+    d["dot_ball"] = d["is_legal_ball"] & d["total_runs"].eq(0)
     keys = ["match_id", "season", "innings", "batter"]
     bat = d.groupby(keys, as_index=False).agg(
         runs=("batter_runs", "sum"), balls=("batter_ball", "sum"),
         fours=("batter_runs", lambda x: int(x.eq(4).sum())),
         sixes=("batter_runs", lambda x: int(x.eq(6).sum())),
-        dots=("batter_runs", lambda x: int(x.eq(0).sum())),
+        dots=("dot_ball", "sum"),
     )
     bat = bat.merge(_explode_dismissals(d), on=keys, how="left")
     bat["dismissals"] = bat["dismissals"].fillna(0).astype(int)
@@ -78,7 +85,9 @@ def build_player_tables(deliveries: pd.DataFrame) -> dict[str, pd.DataFrame]:
     season_bowl = _bowling_summary(bowl, ["season", "bowler"]).rename(
         columns={"bowler": "player", "average": "bowling_average", "strike_rate": "bowling_strike_rate"}
     )
-    player_season = season_bat.merge(season_bowl, on=["season", "player"], how="outer", suffixes=("_bat", "_bowl"))
+    # Retain only bowling measures here so batting innings/average columns remain unambiguous.
+    season_bowl = season_bowl.drop(columns=["matches", "innings"])
+    player_season = season_bat.merge(season_bowl, on=["season", "player"], how="outer")
     return {"batting_innings": bat, "batting": batting, "bowling": bowling, "player_season": player_season}
 
 def add_phase_metrics(deliveries: pd.DataFrame) -> pd.DataFrame:
@@ -87,11 +96,12 @@ def add_phase_metrics(deliveries: pd.DataFrame) -> pd.DataFrame:
     d = deliveries.copy()
     d["phase"] = np.select([d["over"] < 6, d["over"] < 15], ["Powerplay", "Middle"], default="Death")
     d["batter_ball"] = d["wide"].eq(0).astype(int)
+    d["dot_ball"] = d["is_legal_ball"].astype(bool) & d["total_runs"].eq(0)
     out = d.groupby(["batter", "phase"], as_index=False).agg(
         runs=("batter_runs", "sum"), balls=("batter_ball", "sum"),
         fours=("batter_runs", lambda x: int(x.eq(4).sum())),
         sixes=("batter_runs", lambda x: int(x.eq(6).sum())),
-        dots=("batter_runs", lambda x: int(x.eq(0).sum())),
+        dots=("dot_ball", "sum"),
     )
     out["strike_rate"] = _safe_div(out["runs"] * 100, out["balls"])
     out["dot_percent"] = _safe_div(out["dots"] * 100, out["balls"])
