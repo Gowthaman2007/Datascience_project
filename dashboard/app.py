@@ -107,7 +107,7 @@ elif page == "Strengths & Weaknesses":
     phase = player_phase_summary(d,player)
     if phase.empty: st.info("No phase records for this selection.")
     else:
-        phase["boundary_rate"] = (phase["fours"]+phase["sixes"])*100/phase["balls"].replace(0,pd.NA)
+        phase["boundary_rate"] = (phase["fours"]+phase["sixes"])*100/phase["balls"].where(phase["balls"].ne(0))
         a,c,e = st.columns(3)
         for col,(_,row) in zip([a,c,e],phase.iterrows()):
             col.metric(row["phase"],f"{row['strike_rate']:.1f} SR" if pd.notna(row["strike_rate"]) else "—",f"{int(row['runs'])} runs")
