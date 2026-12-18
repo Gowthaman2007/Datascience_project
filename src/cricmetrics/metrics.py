@@ -56,6 +56,8 @@ def build_player_tables(deliveries: pd.DataFrame) -> dict[str, pd.DataFrame]:
     if deliveries.empty:
         return {name: pd.DataFrame() for name in names}
     d = deliveries.copy()
+    if "format" not in d.columns: d["format"] = "Unknown"
+    if "competition" not in d.columns: d["competition"] = "Unspecified"
     d["season"] = d["season"].astype(str)
     d["is_legal_ball"] = d["is_legal_ball"].astype(bool)
     d["batter_ball"] = d["wide"].eq(0).astype(int)
@@ -79,15 +81,15 @@ def build_player_tables(deliveries: pd.DataFrame) -> dict[str, pd.DataFrame]:
         legbyes=("legbyes", "sum"), penalty=("penalty", "sum"),
     )
     bowl["runs_conceded"] = bowl["total_runs"] - bowl["byes"] - bowl["legbyes"] - bowl["penalty"]
-    batting = _batting_summary(bat, ["batter"])
-    bowling = _bowling_summary(bowl, ["bowler"]).rename(columns={"bowler": "player"})
-    season_bat = _batting_summary(bat, ["season", "batter"]).rename(columns={"batter": "player"})
-    season_bowl = _bowling_summary(bowl, ["season", "bowler"]).rename(
+    batting = _batting_summary(bat.merge(d[["match_id", "format"]].drop_duplicates(), on="match_id", how="left"), ["format", "batter"])
+    bowling = _bowling_summary(bowl.merge(d[["match_id", "format"]].drop_duplicates(), on="match_id", how="left"), ["format", "bowler"]).rename(columns={"bowler": "player"})
+    season_bat = _batting_summary(bat.merge(d[["match_id", "format"]].drop_duplicates(), on="match_id", how="left"), ["format", "season", "batter"]).rename(columns={"batter": "player"})
+    season_bowl = _bowling_summary(bowl.merge(d[["match_id", "format"]].drop_duplicates(), on="match_id", how="left"), ["format", "season", "bowler"]).rename(
         columns={"bowler": "player", "average": "bowling_average", "strike_rate": "bowling_strike_rate"}
     )
     # Retain only bowling measures here so batting innings/average columns remain unambiguous.
     season_bowl = season_bowl.drop(columns=["matches", "innings"])
-    player_season = season_bat.merge(season_bowl, on=["season", "player"], how="outer")
+    player_season = season_bat.merge(season_bowl, on=["format", "season", "player"], how="outer")
     return {"batting_innings": bat, "batting": batting, "bowling": bowling, "player_season": player_season}
 
 def add_phase_metrics(deliveries: pd.DataFrame) -> pd.DataFrame:
@@ -97,7 +99,8 @@ def add_phase_metrics(deliveries: pd.DataFrame) -> pd.DataFrame:
     d["phase"] = np.select([d["over"] < 6, d["over"] < 15], ["Powerplay", "Middle"], default="Death")
     d["batter_ball"] = d["wide"].eq(0).astype(int)
     d["dot_ball"] = d["is_legal_ball"].astype(bool) & d["total_runs"].eq(0)
-    out = d.groupby(["batter", "phase"], as_index=False).agg(
+    if "format" not in d.columns: d["format"] = "Unknown"
+    out = d.groupby(["format", "batter", "phase"], as_index=False).agg(
         runs=("batter_runs", "sum"), balls=("batter_ball", "sum"),
         fours=("batter_runs", lambda x: int(x.eq(4).sum())),
         sixes=("batter_runs", lambda x: int(x.eq(6).sum())),
