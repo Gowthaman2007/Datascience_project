@@ -1,4 +1,4 @@
-"""Exploratory clustering, PCA, similar-player search and forecast baseline."""
+"""Exploratory clustering, PCA, similar-player search and lagged forecast."""
 from __future__ import annotations
 import numpy as np
 import pandas as pd
@@ -37,7 +37,7 @@ def cluster_players(features: pd.DataFrame, columns: list[str], n_clusters: int 
     labels = KMeans(n_clusters=k, random_state=42, n_init=10).fit_predict(matrix)
     result = features[["player"]].copy()
     result["cluster"] = labels.astype(int)
-    score = float(silhouette_score(matrix, labels)) if len(set(labels)) > 1 else None
+    score = float(silhouette_score(matrix, labels)) if 1 < len(set(labels)) < len(matrix) else None
     return result, {"clusters": k, "silhouette_score": score, "features": columns}
 
 def pca_projection(features: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
@@ -56,24 +56,31 @@ def similar_players(features: pd.DataFrame, columns: list[str], player: str, lim
     return result.loc[result["player"] != player].sort_values("similarity", ascending=False).head(limit)
 
 def forecast_experiment(player_season: pd.DataFrame) -> dict:
-    """Retrospective baseline only; not represented as a pre-season forecast."""
+    """Forecast season runs using only that player's previous observed season stats."""
     required = {"season", "player", "runs", "strike_rate", "innings", "average"}
     if player_season.empty or not required.issubset(player_season.columns):
-        return {"error": "Player-season dataset is incomplete."}
+        return {"error": "Player-season dataset is incomplete. Rebuild processed data with the latest version."}
     frame = player_season.copy()
     frame["year"] = pd.to_numeric(frame["season"].astype(str).str.extract(r"(\d{4})")[0], errors="coerce")
-    frame = frame.dropna(subset=["year", "runs"]).sort_values("year")
+    frame = frame.dropna(subset=["year", "runs"]).sort_values(["player", "year"])
+    lag_sources = ["runs", "strike_rate", "innings", "average"]
+    for col in lag_sources:
+        frame[f"previous_{col}"] = frame.groupby("player")[col].shift(1)
+    features = [f"previous_{col}" for col in lag_sources]
+    frame = frame.dropna(subset=features)
     years = sorted(frame["year"].unique())
-    if len(years) < 3: return {"error": "At least three distinct seasons are needed."}
-    cols = ["strike_rate", "innings", "average"]
-    frame[cols] = frame[cols].replace([np.inf, -np.inf], np.nan).fillna(0)
-    train, test = frame[frame["year"] < years[-1]], frame[frame["year"] == years[-1]]
-    if len(train) < 20 or len(test) < 5: return {"error": "Not enough player-season rows for a stable experiment."}
+    if len(years) < 3:
+        return {"error": "At least three distinct seasons with prior-season player records are needed."}
+    frame[features] = frame[features].replace([np.inf, -np.inf], np.nan).fillna(0)
+    train = frame.loc[frame["year"] < years[-1]]
+    test = frame.loc[frame["year"].eq(years[-1])]
+    if len(train) < 20 or len(test) < 5:
+        return {"error": "Not enough player-season rows for a stable chronological evaluation."}
     model = RandomForestRegressor(n_estimators=200, random_state=42, min_samples_leaf=2)
-    model.fit(train[cols], train["runs"])
-    pred = model.predict(test[cols])
+    model.fit(train[features], train["runs"])
+    pred = model.predict(test[features])
     return {"test_season": int(years[-1]), "samples": len(test),
             "mae": float(mean_absolute_error(test["runs"], pred)),
             "rmse": float(mean_squared_error(test["runs"], pred) ** 0.5),
             "r2": float(r2_score(test["runs"], pred)),
-            "note": "Retrospective diagnostic using same-season features. This is not a deployable pre-season forecast; a true forecast must use lagged prior-season features only."}
+            "note": "Chronological holdout. Each prediction uses only the player's previous observed season statistics; this is an experimental baseline, not a guarantee of future performance."}
